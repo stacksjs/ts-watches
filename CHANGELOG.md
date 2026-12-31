@@ -1,3 +1,20 @@
+[Compare changes](https://github.com/stacksjs/ts-watches/compare/v0.1.22...v0.1.23)
+
+## 🐛 Bug Fixes
+
+- **fit**: fix FIT sentinels/chaining, TCX distances, Garmin cookies ([7c7a66a](https://github.com/stacksjs/ts-watches/commit/7c7a66a)) _(by Chris Breuer)_
+- **analysis,export,cloud**: fix PMC DST/hrTSS, TCX/GPX, Garmin GMT, Strava state, TP cookies ([cdaf706](https://github.com/stacksjs/ts-watches/commit/cdaf706)) _(by Chris Breuer)_
+- **fit**: advance past developer fields, fix multi-byte base types, reconstruct compressed timestamps, and decode local offset/sport name ([510adfe](https://github.com/stacksjs/ts-watches/commit/510adfe)) _(by Chris Breuer)_
+
+## 💚 Continuous Integration
+
+- name the Pantry publish token PANTRY_TOKEN ([a54554a](https://github.com/stacksjs/ts-watches/commit/a54554a)) _(by Chris)_
+
+## Contributors
+
+- _Chris_
+- _Chris Breuer_
+
 [Compare changes](https://github.com/stacksjs/ts-watches/compare/v0.1.21...v0.1.22)
 
 ## 🚀 Features
