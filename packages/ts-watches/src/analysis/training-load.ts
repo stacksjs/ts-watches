@@ -52,7 +52,7 @@ export class TrainingLoadCalculator {
     }
 
     // Power-based TSS (most accurate for cycling)
-    if (activity.avgPower && activity.normalizedPower) {
+    if (activity.normalizedPower || activity.avgPower) {
       return this.calculatePowerTSS(activity)
     }
 
@@ -91,7 +91,10 @@ export class TrainingLoadCalculator {
 
     // Heart Rate Reserve (HRR)
     const hrReserve = this.config.maxHr - this.config.restingHr
-    const avgHrReserve = (avgHr - this.config.restingHr) / hrReserve
+    if (hrReserve <= 0 || this.config.lthr <= this.config.restingHr) {
+      return this.estimateTSSFromDuration(activity)
+    }
+    const avgHrReserve = Math.max(0, (avgHr - this.config.restingHr) / hrReserve)
 
     // TRIMP calculation
     const k = activity.sport === 'running' ? 1.92 : 1.67 // Gender-neutral average
@@ -100,6 +103,9 @@ export class TrainingLoadCalculator {
     // Normalize to TSS scale (assuming 1 hour at LTHR = 100 TSS)
     const lthrReserve = (this.config.lthr - this.config.restingHr) / hrReserve
     const trimpAtLthr = 60 * lthrReserve * 0.64 * Math.exp(k * lthrReserve)
+    if (trimpAtLthr <= 0) {
+      return this.estimateTSSFromDuration(activity)
+    }
 
     return (trimp / trimpAtLthr) * 100
   }
@@ -191,8 +197,10 @@ export class TrainingLoadCalculator {
     const atlLambda = 1 - Math.exp(-1 / this.config.atlDecay)
     const ctlLambda = 1 - Math.exp(-1 / this.config.ctlDecay)
 
-    const currentDate = new Date(start)
-    while (currentDate <= end) {
+    // Step in UTC calendar days so DST transitions never skip or double-count a day.
+    const currentDate = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth(), start.getUTCDate()))
+    const endUtcDay = new Date(Date.UTC(end.getUTCFullYear(), end.getUTCMonth(), end.getUTCDate()))
+    while (currentDate <= endUtcDay) {
       const dateKey = currentDate.toISOString().slice(0, 10)
       const tss = dailyTSS.get(dateKey) || 0
 
@@ -209,7 +217,7 @@ export class TrainingLoadCalculator {
         tsb: Math.round(tsb * 10) / 10,
       })
 
-      currentDate.setDate(currentDate.getDate() + 1)
+      currentDate.setUTCDate(currentDate.getUTCDate() + 1)
     }
 
     return results

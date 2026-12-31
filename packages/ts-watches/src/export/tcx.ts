@@ -20,7 +20,7 @@ export function activityToTcx(activity: Activity, options: TcxOptions = {}): str
   const opts = { ...DEFAULT_OPTIONS, ...options }
 
   const laps = activity.laps.length > 0
-    ? activity.laps.map((lap, _i) => lapToTcx(lap, getRecordsForLap(activity.records, lap), opts)).join('\n')
+    ? activity.laps.map((lap, index) => lapToTcx(lap, getRecordsForLap(activity.records, lap, index === activity.laps.length - 1), opts)).join('\n')
     : createSingleLap(activity, opts)
 
   return `<?xml version="1.0" encoding="UTF-8"?>
@@ -207,9 +207,9 @@ ${extensions.join('\n')}
         </Extensions>`
 }
 
-function getRecordsForLap(records: ActivityRecord[], lap: ActivityLap): ActivityRecord[] {
+function getRecordsForLap(records: ActivityRecord[], lap: ActivityLap, isLast: boolean): ActivityRecord[] {
   return records.filter(r =>
-    r.timestamp >= lap.startTime && r.timestamp <= lap.endTime
+    r.timestamp >= lap.startTime && (isLast ? r.timestamp <= lap.endTime : r.timestamp < lap.endTime),
   )
 }
 

@@ -63,13 +63,14 @@ export class StravaClient {
 
   constructor(private config: StravaConfig) {}
 
-  getAuthorizationUrl(scope = 'read,activity:read_all,activity:write'): string {
+  getAuthorizationUrl(scope = 'read,activity:read_all,activity:write', state?: string): string {
     const params = new URLSearchParams({
       client_id: this.config.clientId,
       redirect_uri: this.config.redirectUri || 'http://localhost:8080/callback',
       response_type: 'code',
       scope,
     })
+    if (state) params.set('state', state)
 
     return `${STRAVA_AUTH_URL}/authorize?${params.toString()}`
   }
@@ -86,6 +87,8 @@ export class StravaClient {
         code,
         grant_type: 'authorization_code',
       }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(20_000),
     })
 
     if (!response.ok) {

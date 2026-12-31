@@ -27,7 +27,7 @@ export function activityToGpx(activity: Activity, options: GpxOptions = {}): str
   const extensions = buildExtensions(activity, opts)
 
   return `<?xml version="1.0" encoding="UTF-8"?>
-<gpx version="1.1" creator="${opts.creator}"
+<gpx version="1.1" creator="${escapeXml(opts.creator || 'ts-watches')}"
   xmlns="http://www.topografix.com/GPX/1/1"
   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
   xmlns:gpxtpx="http://www.garmin.com/xmlschemas/TrackPointExtension/v1"

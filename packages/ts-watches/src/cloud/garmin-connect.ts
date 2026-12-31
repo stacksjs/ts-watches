@@ -719,10 +719,11 @@ export class GarminConnectClient {
         return undefined
 
       const summary = data.hrvSummary
-      const samples = (data.hrvReadings || []).map((r: { hrvValue: number, readingTimeGMT: string }) => ({
-        timestamp: new Date(r.readingTimeGMT),
-        hrv: r.hrvValue,
-      }))
+      const samples = (data.hrvReadings || []).map((r: { hrvValue: number, readingTimeGMT: string }) => {
+        const raw = String(r.readingTimeGMT || '')
+        const iso = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(raw) ? raw : `${raw}Z`
+        return { timestamp: new Date(iso), hrv: r.hrvValue }
+      })
 
       return {
         date,
@@ -782,12 +783,15 @@ export class GarminConnectClient {
 
   private parseActivityResponse(data: unknown): Activity {
     const d = data as Record<string, unknown>
+    const rawStart = String(d.startTimeGMT || '')
+    const startIso = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(rawStart) ? rawStart : `${rawStart}Z`
+    const startTime = new Date(startIso)
     return {
       id: `garmin_${d.activityId}`,
       name: d.activityName as string,
       sport: this.mapActivityType((d.activityType as Record<string, unknown>)?.typeKey as string),
-      startTime: new Date(d.startTimeGMT as string),
-      endTime: new Date(new Date(d.startTimeGMT as string).getTime() + (d.duration as number) * 1000),
+      startTime,
+      endTime: new Date(startTime.getTime() + (d.duration as number) * 1000),
       totalElapsedTime: (d.elapsedDuration as number) || (d.duration as number),
       totalTimerTime: d.duration as number,
       totalDistance: (d.distance as number) || 0,

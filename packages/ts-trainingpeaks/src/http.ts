@@ -43,10 +43,11 @@ export class HttpClient {
     const matching: TPCookie[] = []
 
     for (const cookie of this.cookies.values()) {
-      // Check domain match
+      // Check domain match (strict dot boundary — never match eviltrainingpeaks.com)
       if (cookie.domain) {
-        const domain = cookie.domain.startsWith('.') ? cookie.domain.slice(1) : cookie.domain
-        if (!parsed.hostname.endsWith(domain) && parsed.hostname !== domain) {
+        const domain = (cookie.domain.startsWith('.') ? cookie.domain.slice(1) : cookie.domain).toLowerCase()
+        const host = parsed.hostname.toLowerCase()
+        if (host !== domain && !host.endsWith(`.${domain}`)) {
           continue
         }
       }
@@ -107,9 +108,14 @@ export class HttpClient {
       const attrValue = attrValueParts.join('=').trim()
 
       switch (attrKey) {
-        case 'domain':
-          cookie.domain = attrValue
+        case 'domain': {
+          const candidate = (attrValue.startsWith('.') ? attrValue.slice(1) : attrValue).toLowerCase()
+          const originHost = defaultDomain.toLowerCase()
+          if (candidate && (originHost === candidate || originHost.endsWith(`.${candidate}`))) {
+            cookie.domain = attrValue
+          }
           break
+        }
         case 'path':
           cookie.path = attrValue
           break
