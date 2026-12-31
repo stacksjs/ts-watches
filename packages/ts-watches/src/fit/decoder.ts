@@ -95,9 +95,38 @@ export class FitDecoder {
 
     const session = sessionMsgs[0]
     const f = session.fields
+    const multi = sessionMsgs.length > 1
 
-    const startTimeRaw = f[FIELD_DEF.SESSION.START_TIME] as number
-    const timestampRaw = f[FIELD_DEF.SESSION.TIMESTAMP] as number
+    const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
+    const sumField = (fieldId: number, scale = 1): number | undefined => {
+      let total = 0
+      let seen = false
+      for (const s of sessionMsgs) {
+        const v = num(s.fields[fieldId])
+        if (v !== undefined) {
+          total += v / scale
+          seen = true
+        }
+      }
+      return seen ? total : undefined
+    }
+    const maxField = (fieldId: number, fallbackId?: number, scale = 1): number | undefined => {
+      let best: number | undefined
+      for (const s of sessionMsgs) {
+        const v = num(s.fields[fieldId]) ?? (fallbackId !== undefined ? num(s.fields[fallbackId]) : undefined)
+        if (v !== undefined) {
+          const scaled = v / scale
+          best = best === undefined ? scaled : Math.max(best, scaled)
+        }
+      }
+      return best
+    }
+
+    const startCandidates = sessionMsgs.map(s => num(s.fields[FIELD_DEF.SESSION.START_TIME])).filter((v): v is number => v !== undefined)
+    const endCandidates = sessionMsgs.map(s => num(s.fields[FIELD_DEF.SESSION.TIMESTAMP])).filter((v): v is number => v !== undefined)
+    const startTimeRaw = startCandidates.length > 0 ? Math.min(...startCandidates) : (f[FIELD_DEF.SESSION.START_TIME] as number)
+    const timestampRaw = endCandidates.length > 0 ? Math.max(...endCandidates) : (f[FIELD_DEF.SESSION.TIMESTAMP] as number)
+
     const activityTimestamp = activityMsg?.fields[253] as number | undefined
     const localTimestamp = activityMsg?.fields[5] as number | undefined
     const utcOffsetSeconds = typeof activityTimestamp === 'number' && typeof localTimestamp === 'number'
@@ -108,6 +137,15 @@ export class FitDecoder {
       ? rawSportName.trim()
       : undefined
 
+    const rawAvgSpeed = num(f[FIELD_DEF.SESSION.ENHANCED_AVG_SPEED]) ?? num(f[FIELD_DEF.SESSION.AVG_SPEED])
+    const rawMaxSpeed = maxField(FIELD_DEF.SESSION.ENHANCED_MAX_SPEED, FIELD_DEF.SESSION.MAX_SPEED, 1000)
+    const totalElapsedTime = sumField(FIELD_DEF.SESSION.TOTAL_ELAPSED_TIME, 1000) ?? 0
+    const totalTimerTime = sumField(FIELD_DEF.SESSION.TOTAL_TIMER_TIME, 1000) ?? 0
+    const totalDistance = sumField(FIELD_DEF.SESSION.TOTAL_DISTANCE, 100) ?? 0
+    const computedAvgSpeed = multi && totalTimerTime > 0 && totalDistance > 0
+      ? totalDistance / totalTimerTime
+      : (rawAvgSpeed !== undefined ? rawAvgSpeed / 1000 : undefined)
+
     const activity: Activity = {
       id: this.generateActivityId(startTimeRaw),
       sport: this.mapSport(f[FIELD_DEF.SESSION.SPORT] as number),
@@ -116,29 +154,23 @@ export class FitDecoder {
       ...(utcOffsetSeconds !== undefined ? { utcOffsetSeconds } : {}),
       startTime: fitTimestampToDate(startTimeRaw),
       endTime: fitTimestampToDate(timestampRaw),
-      totalElapsedTime: (f[FIELD_DEF.SESSION.TOTAL_ELAPSED_TIME] as number) / 1000,
-      totalTimerTime: (f[FIELD_DEF.SESSION.TOTAL_TIMER_TIME] as number) / 1000,
-      totalDistance: (f[FIELD_DEF.SESSION.TOTAL_DISTANCE] as number) / 100,
-      totalCalories: f[FIELD_DEF.SESSION.TOTAL_CALORIES] as number,
-      avgHeartRate: f[FIELD_DEF.SESSION.AVG_HEART_RATE] as number,
-      maxHeartRate: f[FIELD_DEF.SESSION.MAX_HEART_RATE] as number,
-      avgSpeed: f[FIELD_DEF.SESSION.AVG_SPEED] != null
-        ? (f[FIELD_DEF.SESSION.AVG_SPEED] as number) / 1000
-        : undefined,
-      maxSpeed: f[FIELD_DEF.SESSION.MAX_SPEED] != null
-        ? (f[FIELD_DEF.SESSION.MAX_SPEED] as number) / 1000
-        : undefined,
-      avgCadence: f[FIELD_DEF.SESSION.AVG_CADENCE] as number,
-      maxCadence: f[FIELD_DEF.SESSION.MAX_CADENCE] as number,
-      avgPower: f[FIELD_DEF.SESSION.AVG_POWER] as number,
-      maxPower: f[FIELD_DEF.SESSION.MAX_POWER] as number,
-      normalizedPower: f[FIELD_DEF.SESSION.NORMALIZED_POWER] as number,
-      totalAscent: f[FIELD_DEF.SESSION.TOTAL_ASCENT] as number,
-      totalDescent: f[FIELD_DEF.SESSION.TOTAL_DESCENT] as number,
-      trainingStressScore: f[FIELD_DEF.SESSION.TRAINING_STRESS_SCORE] != null
-        ? (f[FIELD_DEF.SESSION.TRAINING_STRESS_SCORE] as number) / 10
-        : undefined,
-      intensityFactor: f[FIELD_DEF.SESSION.INTENSITY_FACTOR] != null
+      totalElapsedTime,
+      totalTimerTime,
+      totalDistance,
+      totalCalories: sumField(FIELD_DEF.SESSION.TOTAL_CALORIES) as number,
+      avgHeartRate: num(f[FIELD_DEF.SESSION.AVG_HEART_RATE]) as number,
+      maxHeartRate: maxField(FIELD_DEF.SESSION.MAX_HEART_RATE) as number,
+      avgSpeed: computedAvgSpeed,
+      maxSpeed: rawMaxSpeed,
+      avgCadence: num(f[FIELD_DEF.SESSION.AVG_CADENCE]) as number,
+      maxCadence: maxField(FIELD_DEF.SESSION.MAX_CADENCE) as number,
+      avgPower: num(f[FIELD_DEF.SESSION.AVG_POWER]) as number,
+      maxPower: maxField(FIELD_DEF.SESSION.MAX_POWER) as number,
+      normalizedPower: num(f[FIELD_DEF.SESSION.NORMALIZED_POWER]) as number,
+      totalAscent: sumField(FIELD_DEF.SESSION.TOTAL_ASCENT) as number,
+      totalDescent: sumField(FIELD_DEF.SESSION.TOTAL_DESCENT) as number,
+      trainingStressScore: sumField(FIELD_DEF.SESSION.TRAINING_STRESS_SCORE, 10),
+      intensityFactor: num(f[FIELD_DEF.SESSION.INTENSITY_FACTOR]) !== undefined
         ? (f[FIELD_DEF.SESSION.INTENSITY_FACTOR] as number) / 1000
         : undefined,
       laps: lapMsgs.map(lap => this.decodeLap(lap)),
@@ -161,21 +193,24 @@ export class FitDecoder {
     const endLat = f[FIELD_DEF.LAP.END_POSITION_LAT] as number
     const endLng = f[FIELD_DEF.LAP.END_POSITION_LONG] as number
 
+    const rawLapAvgSpeed = typeof f[FIELD_DEF.LAP.ENHANCED_AVG_SPEED] === 'number'
+      ? f[FIELD_DEF.LAP.ENHANCED_AVG_SPEED] as number
+      : (typeof f[FIELD_DEF.LAP.AVG_SPEED] === 'number' ? f[FIELD_DEF.LAP.AVG_SPEED] as number : undefined)
+    const rawLapMaxSpeed = typeof f[FIELD_DEF.LAP.ENHANCED_MAX_SPEED] === 'number'
+      ? f[FIELD_DEF.LAP.ENHANCED_MAX_SPEED] as number
+      : (typeof f[FIELD_DEF.LAP.MAX_SPEED] === 'number' ? f[FIELD_DEF.LAP.MAX_SPEED] as number : undefined)
+
     const lap: ActivityLap = {
       startTime: fitTimestampToDate(startTimeRaw),
       endTime: fitTimestampToDate(timestampRaw),
-      totalElapsedTime: (f[FIELD_DEF.LAP.TOTAL_ELAPSED_TIME] as number) / 1000,
-      totalTimerTime: (f[FIELD_DEF.LAP.TOTAL_TIMER_TIME] as number) / 1000,
-      totalDistance: (f[FIELD_DEF.LAP.TOTAL_DISTANCE] as number) / 100,
+      totalElapsedTime: typeof f[FIELD_DEF.LAP.TOTAL_ELAPSED_TIME] === 'number' ? (f[FIELD_DEF.LAP.TOTAL_ELAPSED_TIME] as number) / 1000 : 0,
+      totalTimerTime: typeof f[FIELD_DEF.LAP.TOTAL_TIMER_TIME] === 'number' ? (f[FIELD_DEF.LAP.TOTAL_TIMER_TIME] as number) / 1000 : 0,
+      totalDistance: typeof f[FIELD_DEF.LAP.TOTAL_DISTANCE] === 'number' ? (f[FIELD_DEF.LAP.TOTAL_DISTANCE] as number) / 100 : 0,
       totalCalories: f[FIELD_DEF.LAP.TOTAL_CALORIES] as number,
       avgHeartRate: f[FIELD_DEF.LAP.AVG_HEART_RATE] as number,
       maxHeartRate: f[FIELD_DEF.LAP.MAX_HEART_RATE] as number,
-      avgSpeed: f[FIELD_DEF.LAP.AVG_SPEED] != null
-        ? (f[FIELD_DEF.LAP.AVG_SPEED] as number) / 1000
-        : undefined,
-      maxSpeed: f[FIELD_DEF.LAP.MAX_SPEED] != null
-        ? (f[FIELD_DEF.LAP.MAX_SPEED] as number) / 1000
-        : undefined,
+      avgSpeed: rawLapAvgSpeed !== undefined ? rawLapAvgSpeed / 1000 : undefined,
+      maxSpeed: rawLapMaxSpeed !== undefined ? rawLapMaxSpeed / 1000 : undefined,
       avgCadence: f[FIELD_DEF.LAP.AVG_CADENCE] as number,
       maxCadence: f[FIELD_DEF.LAP.MAX_CADENCE] as number,
       avgPower: f[FIELD_DEF.LAP.AVG_POWER] as number,

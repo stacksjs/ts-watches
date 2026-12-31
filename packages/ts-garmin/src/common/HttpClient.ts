@@ -156,22 +156,27 @@ export class HttpClient {
   }
 
   private extractCookies(response: Response): void {
-    const setCookie = response.headers.get('set-cookie')
-    if (setCookie) {
-      // Handle multiple cookies
-      const cookieParts = setCookie.split(/,(?=\s*\w+=)/)
-      for (const part of cookieParts) {
-        const cookieValue = part.split(';')[0].trim()
-        const [name, value] = cookieValue.split('=')
+    const headerList = typeof response.headers.getSetCookie === 'function'
+      ? response.headers.getSetCookie()
+      : (() => {
+          const raw = response.headers.get('set-cookie')
+          return raw ? raw.split(/,(?=\s*[^=;\s]+=)/) : []
+        })()
+    for (const part of headerList) {
+      const cookieValue = part.split(';')[0].trim()
+      const eq = cookieValue.indexOf('=')
+      if (eq > 0) {
+        const name = cookieValue.slice(0, eq).trim()
+        const value = cookieValue.slice(eq + 1).trim()
         if (name && value) {
-          this.cookies.set(name.trim(), value.trim())
+          this.cookies.set(name, value)
         }
       }
     }
   }
 
   async fetchOauthConsumer(): Promise<void> {
-    const response = await fetch(OAUTH_CONSUMER_URL)
+    const response = await fetch(OAUTH_CONSUMER_URL, { signal: AbortSignal.timeout(30_000) })
     requireSuccess(response, 'OAuth consumer')
     const data = await response.json() as { consumer_key: string, consumer_secret: string }
     this.OAUTH_CONSUMER = {
@@ -205,12 +210,14 @@ export class HttpClient {
     const { responseType, _retry, ...fetchOptions } = options
     const response = await fetch(url, {
       ...fetchOptions,
+      signal: fetchOptions.signal ?? AbortSignal.timeout(30_000),
       headers,
     })
 
     this.extractCookies(response)
 
     if (response.status === 401 && this.oauth2Token && !_retry) {
+      await response.body?.cancel().catch(() => {})
       await this.refreshOauth2Token()
       return this.makeRequest(url, { ...options, _retry: true })
     }

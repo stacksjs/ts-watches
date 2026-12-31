@@ -223,10 +223,12 @@ export class CourseBuilder {
    */
   reverse(): this {
     this.trackPoints.reverse()
+    const totalDistance = this.calculateTotalDistance()
+    this.course.totalDistance = totalDistance
 
     // Recalculate course point distances
     for (const cp of this.coursePoints) {
-      cp.distance = this.course.totalDistance - cp.distance
+      cp.distance = Math.max(0, totalDistance - cp.distance)
     }
     this.coursePoints.sort((a, b) => a.distance - b.distance)
 
@@ -352,12 +354,12 @@ ${trackpoints}
  * Export course to TCX course format
  */
 export function courseToTcx(course: Course): string {
+  let cumulativeDistance = 0
   const trackpoints = course.trackPoints
     .map((p, i) => {
-      const distance = i > 0
-        ? course.trackPoints.slice(0, i).reduce((d, _, j, arr) =>
-            j > 0 ? d + haversineDistance(arr[j - 1], arr[j]) : d, 0)
-        : 0
+      if (i > 0) {
+        cumulativeDistance += haversineDistance(course.trackPoints[i - 1], p)
+      }
 
       const ele = p.altitude !== undefined
         ? `\n            <AltitudeMeters>${p.altitude.toFixed(1)}</AltitudeMeters>`
@@ -368,7 +370,7 @@ export function courseToTcx(course: Course): string {
               <LatitudeDegrees>${p.lat.toFixed(7)}</LatitudeDegrees>
               <LongitudeDegrees>${p.lng.toFixed(7)}</LongitudeDegrees>
             </Position>${ele}
-            <DistanceMeters>${distance.toFixed(1)}</DistanceMeters>
+            <DistanceMeters>${cumulativeDistance.toFixed(1)}</DistanceMeters>
           </Trackpoint>`
     })
     .join('\n')

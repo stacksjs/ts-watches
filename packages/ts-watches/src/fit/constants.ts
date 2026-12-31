@@ -200,6 +200,8 @@ export const FIELD_DEF = {
     INTENSITY_FACTOR: 36,
     AVG_TEMPERATURE: 57,
     MAX_TEMPERATURE: 58,
+    ENHANCED_AVG_SPEED: 124,
+    ENHANCED_MAX_SPEED: 125,
   },
 
   // Lap Message (19)
@@ -232,6 +234,8 @@ export const FIELD_DEF = {
     SUB_SPORT: 24,
     AVG_TEMPERATURE: 50,
     MAX_TEMPERATURE: 51,
+    ENHANCED_AVG_SPEED: 110,
+    ENHANCED_MAX_SPEED: 111,
   },
 
   // Record Message (20)

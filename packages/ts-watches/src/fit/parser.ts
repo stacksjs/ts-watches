@@ -17,6 +17,7 @@ export class FitParseError extends Error {
 export class FitParser {
   private buffer: Buffer
   private offset = 0
+  private currentEndOffset = 0
   private definitions: Map<number, FitDefinitionMessage> = new Map()
   private littleEndian = true
   private lastTimestamp = 0
@@ -34,57 +35,86 @@ export class FitParser {
   }
 
   parse(): FitParseResult {
-    const header = this.parseHeader()
+    let firstHeader: FitFileHeader | null = null
     const messages: FitMessage[] = []
-    const endOffset = header.headerSize + header.dataSize
 
-    while (this.offset < endOffset) {
-      try {
-        const message = this.parseRecord()
-        if (message) {
-          messages.push(message)
+    while (this.offset + FIT_HEADER_SIZE_LEGACY <= this.buffer.length) {
+      const sectionStart = this.offset
+      const header = this.parseHeaderAt(sectionStart)
+      if (!firstHeader) {
+        firstHeader = header
+      }
+      this.definitions.clear()
+      const endOffset = Math.min(sectionStart + header.headerSize + header.dataSize, this.buffer.length)
+      this.currentEndOffset = endOffset
+
+      while (this.offset < endOffset) {
+        try {
+          const message = this.parseRecord()
+          if (message) {
+            messages.push(message)
+          }
+        }
+        catch (err) {
+          if (err instanceof FitParseError) {
+            // Skip corrupted record and try to continue
+            this.offset++
+          }
+          else {
+            throw err
+          }
         }
       }
-      catch (err) {
-        if (err instanceof FitParseError) {
-          // Skip corrupted record and try to continue
-          this.offset++
-        }
-        else {
-          throw err
-        }
+
+      // Advance past the 2-byte section CRC to any chained FIT section.
+      const nextSection = sectionStart + header.headerSize + header.dataSize + 2
+      if (nextSection >= this.buffer.length || nextSection + FIT_HEADER_SIZE_LEGACY > this.buffer.length) {
+        break
       }
+      // Verify next section has a valid `.FIT` signature before chaining.
+      const nextSig = this.buffer.toString('ascii', nextSection + 8, nextSection + 12)
+      if (nextSig !== FIT_SIGNATURE) {
+        break
+      }
+      this.offset = nextSection
     }
 
-    return { header, messages }
-  }
-
-  private parseHeader(): FitFileHeader {
-    if (this.buffer.length < FIT_HEADER_SIZE_LEGACY) {
+    if (!firstHeader) {
       throw new FitParseError('File too small to contain FIT header')
     }
 
-    const headerSize = this.buffer.readUInt8(0)
+    return { header: firstHeader, messages }
+  }
 
-    if (headerSize !== FIT_HEADER_SIZE && headerSize !== FIT_HEADER_SIZE_LEGACY) {
-      throw new FitParseError(`Invalid header size: ${headerSize}`)
+  private parseHeaderAt(start: number): FitFileHeader {
+    if (this.buffer.length - start < FIT_HEADER_SIZE_LEGACY) {
+      throw new FitParseError('File too small to contain FIT header', start)
     }
 
-    const protocolVersion = this.buffer.readUInt8(1)
-    const profileVersion = this.buffer.readUInt16LE(2)
-    const dataSize = this.buffer.readUInt32LE(4)
-    const dataType = this.buffer.toString('ascii', 8, 12)
+    const headerSize = this.buffer.readUInt8(start)
+
+    if (headerSize !== FIT_HEADER_SIZE && headerSize !== FIT_HEADER_SIZE_LEGACY) {
+      throw new FitParseError(`Invalid header size: ${headerSize}`, start)
+    }
+    if (start + headerSize > this.buffer.length) {
+      throw new FitParseError('Truncated FIT header', start)
+    }
+
+    const protocolVersion = this.buffer.readUInt8(start + 1)
+    const profileVersion = this.buffer.readUInt16LE(start + 2)
+    const dataSize = this.buffer.readUInt32LE(start + 4)
+    const dataType = this.buffer.toString('ascii', start + 8, start + 12)
 
     if (dataType !== FIT_SIGNATURE) {
-      throw new FitParseError(`Invalid FIT signature: ${dataType}`)
+      throw new FitParseError(`Invalid FIT signature: ${dataType}`, start)
     }
 
     let crc: number | undefined
     if (headerSize === FIT_HEADER_SIZE) {
-      crc = this.buffer.readUInt16LE(12)
+      crc = this.buffer.readUInt16LE(start + 12)
     }
 
-    this.offset = headerSize
+    this.offset = start + headerSize
 
     return {
       headerSize,
@@ -220,17 +250,34 @@ export class FitParser {
   private readFieldValue(fieldDef: FitField): unknown {
     const { size, baseType } = fieldDef
     const baseTypeNum = baseType & 0x1f
+    const endBound = this.currentEndOffset > 0 ? this.currentEndOffset : this.buffer.length
+
+    if (size < 0 || this.offset + size > endBound) {
+      throw new FitParseError(`Truncated FIT field (need ${size} bytes)`, this.offset)
+    }
 
     switch (baseTypeNum) {
       case BASE_TYPES.ENUM:
-      case BASE_TYPES.UINT8:
-      case BASE_TYPES.UINT8Z: {
+      case BASE_TYPES.UINT8: {
         if (size === 1) {
           const val = this.buffer.readUInt8(this.offset)
           this.offset++
           return val === 0xff ? null : val
         }
-        // Array of uint8
+        const arr: number[] = []
+        for (let i = 0; i < size; i++) {
+          arr.push(this.buffer.readUInt8(this.offset))
+          this.offset++
+        }
+        return arr
+      }
+
+      case BASE_TYPES.UINT8Z: {
+        if (size === 1) {
+          const val = this.buffer.readUInt8(this.offset)
+          this.offset++
+          return val === 0 ? null : val
+        }
         const arr: number[] = []
         for (let i = 0; i < size; i++) {
           arr.push(this.buffer.readUInt8(this.offset))
@@ -253,11 +300,30 @@ export class FitParser {
         return arr
       }
 
-      case BASE_TYPES.UINT16 & 0x1f:
-      case BASE_TYPES.UINT16Z & 0x1f: {
+      case BASE_TYPES.UINT16 & 0x1f: {
         if (size === 2) {
           const val = this.readUInt16()
           return val === 0xffff ? null : val
+        }
+        if (size % 2 !== 0) {
+          this.offset += size
+          return null
+        }
+        const arr: number[] = []
+        for (let i = 0; i < size / 2; i++) {
+          arr.push(this.readUInt16())
+        }
+        return arr
+      }
+
+      case BASE_TYPES.UINT16Z & 0x1f: {
+        if (size === 2) {
+          const val = this.readUInt16()
+          return val === 0 ? null : val
+        }
+        if (size % 2 !== 0) {
+          this.offset += size
+          return null
         }
         const arr: number[] = []
         for (let i = 0; i < size / 2; i++) {
@@ -271,6 +337,10 @@ export class FitParser {
           const val = this.readInt16()
           return val === 0x7fff ? null : val
         }
+        if (size % 2 !== 0) {
+          this.offset += size
+          return null
+        }
         const arr: number[] = []
         for (let i = 0; i < size / 2; i++) {
           arr.push(this.readInt16())
@@ -278,11 +348,30 @@ export class FitParser {
         return arr
       }
 
-      case BASE_TYPES.UINT32 & 0x1f:
-      case BASE_TYPES.UINT32Z & 0x1f: {
+      case BASE_TYPES.UINT32 & 0x1f: {
         if (size === 4) {
           const val = this.readUInt32()
           return val === 0xffffffff ? null : val
+        }
+        if (size % 4 !== 0) {
+          this.offset += size
+          return null
+        }
+        const arr: number[] = []
+        for (let i = 0; i < size / 4; i++) {
+          arr.push(this.readUInt32())
+        }
+        return arr
+      }
+
+      case BASE_TYPES.UINT32Z & 0x1f: {
+        if (size === 4) {
+          const val = this.readUInt32()
+          return val === 0 ? null : val
+        }
+        if (size % 4 !== 0) {
+          this.offset += size
+          return null
         }
         const arr: number[] = []
         for (let i = 0; i < size / 4; i++) {
@@ -296,6 +385,10 @@ export class FitParser {
           const val = this.readInt32()
           return val === 0x7fffffff ? null : val
         }
+        if (size % 4 !== 0) {
+          this.offset += size
+          return null
+        }
         const arr: number[] = []
         for (let i = 0; i < size / 4; i++) {
           arr.push(this.readInt32())
@@ -308,6 +401,10 @@ export class FitParser {
           const val = this.readFloat32()
           return Number.isNaN(val) ? null : val
         }
+        if (size % 4 !== 0) {
+          this.offset += size
+          return null
+        }
         const arr: number[] = []
         for (let i = 0; i < size / 4; i++) {
           arr.push(this.readFloat32())
@@ -319,6 +416,10 @@ export class FitParser {
         if (size === 8) {
           const val = this.readFloat64()
           return Number.isNaN(val) ? null : val
+        }
+        if (size % 8 !== 0) {
+          this.offset += size
+          return null
         }
         const arr: number[] = []
         for (let i = 0; i < size / 8; i++) {
