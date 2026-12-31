@@ -86,7 +86,8 @@ export class FitDecoder {
     const sessionMsgs = this.messages.filter(m => m.globalMsgNum === MESG_NUM.SESSION)
     const lapMsgs = this.messages.filter(m => m.globalMsgNum === MESG_NUM.LAP)
     const recordMsgs = this.messages.filter(m => m.globalMsgNum === MESG_NUM.RECORD)
-    const _activityMsg = this.messages.find(m => m.globalMsgNum === MESG_NUM.ACTIVITY)
+    const activityMsg = this.messages.find(m => m.globalMsgNum === MESG_NUM.ACTIVITY)
+    const sportMsg = this.messages.find(m => m.globalMsgNum === MESG_NUM.SPORT)
 
     if (sessionMsgs.length === 0) {
       return null
@@ -97,11 +98,22 @@ export class FitDecoder {
 
     const startTimeRaw = f[FIELD_DEF.SESSION.START_TIME] as number
     const timestampRaw = f[FIELD_DEF.SESSION.TIMESTAMP] as number
+    const activityTimestamp = activityMsg?.fields[253] as number | undefined
+    const localTimestamp = activityMsg?.fields[5] as number | undefined
+    const utcOffsetSeconds = typeof activityTimestamp === 'number' && typeof localTimestamp === 'number'
+      ? localTimestamp - activityTimestamp
+      : undefined
+    const rawSportName = sportMsg?.fields[3]
+    const sportName = typeof rawSportName === 'string' && rawSportName.trim().length > 0
+      ? rawSportName.trim()
+      : undefined
 
     const activity: Activity = {
       id: this.generateActivityId(startTimeRaw),
       sport: this.mapSport(f[FIELD_DEF.SESSION.SPORT] as number),
       subSport: this.mapSubSport(f[FIELD_DEF.SESSION.SUB_SPORT] as number),
+      ...(sportName ? { sportName } : {}),
+      ...(utcOffsetSeconds !== undefined ? { utcOffsetSeconds } : {}),
       startTime: fitTimestampToDate(startTimeRaw),
       endTime: fitTimestampToDate(timestampRaw),
       totalElapsedTime: (f[FIELD_DEF.SESSION.TOTAL_ELAPSED_TIME] as number) / 1000,

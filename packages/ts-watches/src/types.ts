@@ -52,12 +52,19 @@ export interface FitField {
   baseType: number
 }
 
+export interface FitDeveloperField {
+  fieldNum: number
+  size: number
+  devDataIndex: number
+}
+
 export interface FitDefinitionMessage {
   reserved: number
   arch: 'little' | 'big'
   globalMsgNum: number
   numFields: number
   fields: FitField[]
+  devFields?: FitDeveloperField[]
 }
 
 export interface FitDataMessage {
@@ -155,6 +162,8 @@ export interface Activity {
   name?: string
   sport: SportType
   subSport?: SubSportType
+  sportName?: string
+  utcOffsetSeconds?: number
   startTime: Date
   endTime: Date
   totalElapsedTime: number // seconds

@@ -1,4 +1,4 @@
-import type { FitFileHeader, FitField, FitDefinitionMessage } from '../types'
+import type { FitDeveloperField, FitDefinitionMessage, FitField, FitFileHeader } from '../types'
 import {
   FIT_HEADER_SIZE,
   FIT_HEADER_SIZE_LEGACY,
@@ -19,6 +19,7 @@ export class FitParser {
   private offset = 0
   private definitions: Map<number, FitDefinitionMessage> = new Map()
   private littleEndian = true
+  private lastTimestamp = 0
 
   constructor(data: Buffer | ArrayBuffer | Uint8Array) {
     if (data instanceof ArrayBuffer) {
@@ -149,11 +150,20 @@ export class FitParser {
       fields.push({ fieldDefNum, size, baseType })
     }
 
-    // Skip developer fields if present
+    // Read developer field definitions (3 bytes each: field_num, size, dev_data_index)
+    // so parseDataMessage advances past developer data bytes cleanly instead of
+    // misaligning subsequent records (e.g. Connect IQ, Stryd, HRM-Pro).
+    const devFields: FitDeveloperField[] = []
     if (hasDeveloperData) {
       const numDevFields = this.buffer.readUInt8(this.offset)
       this.offset++
-      this.offset += numDevFields * 3 // Each dev field is 3 bytes
+      for (let i = 0; i < numDevFields; i++) {
+        const fieldNum = this.buffer.readUInt8(this.offset)
+        const size = this.buffer.readUInt8(this.offset + 1)
+        const devDataIndex = this.buffer.readUInt8(this.offset + 2)
+        this.offset += 3
+        devFields.push({ fieldNum, size, devDataIndex })
+      }
     }
 
     this.definitions.set(localMsgType, {
@@ -162,22 +172,42 @@ export class FitParser {
       globalMsgNum,
       numFields,
       fields,
+      devFields,
     })
   }
 
-  private parseDataMessage(localMsgType: number, _timeOffset?: number): FitMessage | null {
+  private parseDataMessage(localMsgType: number, timeOffset?: number): FitMessage | null {
     const definition = this.definitions.get(localMsgType)
     if (!definition) {
       // Skip unknown message type - estimate size as 1 byte
       return null
     }
 
+    this.littleEndian = definition.arch === 'little'
     const fields: Record<number, unknown> = {}
+
+    if (timeOffset !== undefined && this.lastTimestamp > 0) {
+      let timestamp = (this.lastTimestamp & 0xffffffe0) + timeOffset
+      if (timeOffset < (this.lastTimestamp & 0x1f)) {
+        timestamp += 0x20
+      }
+      this.lastTimestamp = timestamp
+      fields[253] = timestamp
+    }
 
     for (const fieldDef of definition.fields) {
       const value = this.readFieldValue(fieldDef)
       if (value !== null && value !== undefined) {
         fields[fieldDef.fieldDefNum] = value
+        if (fieldDef.fieldDefNum === 253 && typeof value === 'number') {
+          this.lastTimestamp = value
+        }
+      }
+    }
+
+    if (definition.devFields?.length) {
+      for (const devField of definition.devFields) {
+        this.offset += devField.size
       }
     }
 
@@ -223,8 +253,8 @@ export class FitParser {
         return arr
       }
 
-      case BASE_TYPES.UINT16:
-      case BASE_TYPES.UINT16Z: {
+      case BASE_TYPES.UINT16 & 0x1f:
+      case BASE_TYPES.UINT16Z & 0x1f: {
         if (size === 2) {
           const val = this.readUInt16()
           return val === 0xffff ? null : val
@@ -236,7 +266,7 @@ export class FitParser {
         return arr
       }
 
-      case BASE_TYPES.SINT16: {
+      case BASE_TYPES.SINT16 & 0x1f: {
         if (size === 2) {
           const val = this.readInt16()
           return val === 0x7fff ? null : val
@@ -248,8 +278,8 @@ export class FitParser {
         return arr
       }
 
-      case BASE_TYPES.UINT32:
-      case BASE_TYPES.UINT32Z: {
+      case BASE_TYPES.UINT32 & 0x1f:
+      case BASE_TYPES.UINT32Z & 0x1f: {
         if (size === 4) {
           const val = this.readUInt32()
           return val === 0xffffffff ? null : val
@@ -261,7 +291,7 @@ export class FitParser {
         return arr
       }
 
-      case BASE_TYPES.SINT32: {
+      case BASE_TYPES.SINT32 & 0x1f: {
         if (size === 4) {
           const val = this.readInt32()
           return val === 0x7fffffff ? null : val
@@ -273,7 +303,7 @@ export class FitParser {
         return arr
       }
 
-      case BASE_TYPES.FLOAT32: {
+      case BASE_TYPES.FLOAT32 & 0x1f: {
         if (size === 4) {
           const val = this.readFloat32()
           return Number.isNaN(val) ? null : val
@@ -285,7 +315,7 @@ export class FitParser {
         return arr
       }
 
-      case BASE_TYPES.FLOAT64: {
+      case BASE_TYPES.FLOAT64 & 0x1f: {
         if (size === 8) {
           const val = this.readFloat64()
           return Number.isNaN(val) ? null : val
@@ -305,8 +335,8 @@ export class FitParser {
         return str.length > 0 ? str : null
       }
 
-      case BASE_TYPES.UINT64:
-      case BASE_TYPES.UINT64Z: {
+      case BASE_TYPES.UINT64 & 0x1f:
+      case BASE_TYPES.UINT64Z & 0x1f: {
         if (size === 8) {
           const val = this.readUInt64()
           return val
@@ -315,7 +345,7 @@ export class FitParser {
         return null
       }
 
-      case BASE_TYPES.SINT64: {
+      case BASE_TYPES.SINT64 & 0x1f: {
         if (size === 8) {
           const val = this.readInt64()
           return val
